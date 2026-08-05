@@ -1,0 +1,540 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Oi, Cheguei</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📋</text></svg>" />
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: 'Inter', system-ui, -apple-system, sans-serif; }
+    .dark { color-scheme: dark; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script type="text/babel">
+    // ─────────────────────────────────────────────────────────────
+    // ⚙️  CONFIGURAÇÃO — edite apenas esta seção
+    // ─────────────────────────────────────────────────────────────
+    const SHEET_ID    = "1CMoOvPylAUKlYd8-fIYls8IPMCi7LNqvdM6pw1S5R3A";
+    const SHEET_NAME  = "Dados";
+    const CACHE_MIN   = 5;
+    // ─────────────────────────────────────────────────────────────
+
+    const { useState, useEffect, useCallback } = React;
+    const CACHE_KEY = "oicheguei_cache";
+    const THEME_KEY = "oicheguei_theme";
+
+    // ── helpers ──────────────────────────────────────────────────
+
+    function buildURL(sheet) {
+      return `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:json&sheet=${encodeURIComponent(sheet)}`;
+    }
+
+    function parseGviz(raw) {
+      const json = raw.replace(/^[^{]*/, "").replace(/\);?\s*$/, "");
+      const data = JSON.parse(json);
+      // Mapeia por posição numérica — mais confiável que label do gviz
+      const cols = data.table.cols.map((c, i) => ({
+        label: (c.label && c.label.trim()) ? c.label.trim() : "",
+        pos: i,
+      }));
+      const rows = data.table.rows.filter(r => r && r.c).map(r => {
+        const obj = { _cols: cols };
+        cols.forEach(({ label, pos }) => {
+          const val = r.c[pos]?.v != null ? String(r.c[pos].v).trim() : "";
+          if (label) obj[label.toLowerCase()] = val;
+          obj["_" + pos] = val; // sempre indexa por posição
+        });
+        return obj;
+      });
+      return { cols, rows };
+    }
+
+    // busca exata primeiro, depois parcial — nunca deixa "escala" pegar "appescala"
+    function findCol(obj, exactKeys, partialKeys) {
+      // 1. exact match
+      for (const k of Object.keys(obj).filter(k => !k.startsWith("_"))) {
+        const kl = k.toLowerCase().trim();
+        if (exactKeys.some(ek => kl === ek.toLowerCase())) return obj[k];
+      }
+      // 2. partial match (optional second list)
+      if (partialKeys) {
+        for (const k of Object.keys(obj).filter(k => !k.startsWith("_"))) {
+          const kl = k.toLowerCase().trim();
+          if (partialKeys.some(pk => kl.includes(pk.toLowerCase()))) return obj[k];
+        }
+      }
+      return "";
+    }
+
+    // Planilha: Nome(0) Turno(1) Escala(2) TL(3) Grupo Whatsapp(4) APP Minha Escala(5)
+    function normalize(row, i) {
+      // tenta por nome de coluna primeiro
+      const nome      = findCol(row, ["nome","name"],                        ["colaborador","funcionario"]) || row["_0"] || "";
+      const turno     = findCol(row, ["turno","shift"],                      ["periodo"])                  || row["_1"] || "";
+      const escala    = findCol(row, ["escala","jornada","schedule"],        [])                           || row["_2"] || "";
+      const tl        = findCol(row, ["tl"],                                 ["supervisor","gestor","lider","líder","manager"]) || row["_3"] || "";
+      const grupo     = findCol(row, ["grupo whatsapp","grupo","whatsapp"],  ["group","chat"])             || row["_4"] || "";
+      const appescala = findCol(row, ["app minha escala","appescala","app_escala","minha escala"], ["aplicativo"]) || row["_5"] || "";
+      return { id: i, nome, turno, escala, tl, grupo, appescala };
+    }
+
+    async function fetchData(sheet, bustCache = false) {
+      if (!bustCache) {
+        try {
+          const cached = localStorage.getItem(CACHE_KEY);
+          if (cached) {
+            const { ts, data, sh } = JSON.parse(cached);
+            if ((Date.now() - ts) / 60000 < CACHE_MIN && sh === sheet)
+              return { data, fromCache: true };
+          }
+        } catch {}
+      } else {
+        try { localStorage.removeItem(CACHE_KEY); } catch {}
+      }
+
+      const res = await fetch(buildURL(sheet) + "&t=" + Date.now());
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const raw = await res.text();
+      const { rows } = parseGviz(raw);
+      const data = rows.map(normalize).filter(e => e.nome);
+
+      try { localStorage.setItem(CACHE_KEY, JSON.stringify({ ts: Date.now(), data, sh: sheet })); } catch {}
+      return { data, fromCache: false };
+    }
+
+    // ── Logo ─────────────────────────────────────────────────────
+
+    function Logo({ size = "sm" }) {
+      const dim = size === "lg" ? { cls: "w-16 h-16 rounded-2xl", sz: 32 }
+                                : { cls: "w-7 h-7 rounded-lg",    sz: 14 };
+      return (
+        <div className={`${dim.cls} bg-indigo-600 flex items-center justify-center shrink-0 shadow-md shadow-indigo-200`}>
+          <svg width={dim.sz} height={dim.sz} viewBox="0 0 24 24" fill="none">
+            <rect x="3" y="4" width="18" height="16" rx="3" stroke="white" strokeWidth="1.8" opacity="0.4"/>
+            <rect x="3" y="4" width="18" height="16" rx="3" stroke="#A5F3FC" strokeWidth="1.8" strokeDasharray="4 2" strokeDashoffset="2"/>
+            <path d="M8 9h8M8 12h5" stroke="white" strokeWidth="1.8" strokeLinecap="round"/>
+            <circle cx="18" cy="17" r="4" fill="#A5F3FC"/>
+            <path d="M16 17l1.5 1.5L20 15.5" stroke="#0E7490" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"/>
+          </svg>
+        </div>
+      );
+    }
+
+    // ── ThemeToggle ───────────────────────────────────────────────
+
+    function ThemeToggle({ dark, onToggle }) {
+      return (
+        <button onClick={onToggle} title={dark ? "Modo claro" : "Modo escuro"}
+          className={`w-9 h-9 rounded-xl flex items-center justify-center transition-colors ${dark ? "bg-slate-700 hover:bg-slate-600 text-yellow-300" : "bg-slate-100 hover:bg-slate-200 text-slate-500"}`}>
+          {dark
+            ? <svg width="16" height="16" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="5" stroke="currentColor" strokeWidth="2"/><path d="M12 2v2M12 20v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M2 12h2M20 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/></svg>
+            : <svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M21 12.79A9 9 0 1111.21 3a7 7 0 009.79 9.79z" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/></svg>
+          }
+        </button>
+      );
+    }
+
+    // ── InfoCard ─────────────────────────────────────────────────
+
+    function InfoCard({ label, emoji, dark: d, color, children }) {
+      const C = {
+        indigo:  { bg: d ? "bg-indigo-900/50 border-indigo-800"  : "bg-indigo-50 border-indigo-100",  lbl: "text-indigo-400"  },
+        cyan:    { bg: d ? "bg-cyan-900/40 border-cyan-800"      : "bg-cyan-50 border-cyan-100",       lbl: "text-cyan-400"    },
+        violet:  { bg: d ? "bg-violet-900/40 border-violet-800"  : "bg-violet-50 border-violet-100",   lbl: "text-violet-400"  },
+        emerald: { bg: d ? "bg-emerald-900/40 border-emerald-800": "bg-emerald-50 border-emerald-100", lbl: "text-emerald-400" },
+        orange:  { bg: d ? "bg-orange-900/40 border-orange-800"  : "bg-orange-50 border-orange-100",   lbl: "text-orange-400"  },
+      }[color];
+      return (
+        <div className={`rounded-xl p-3 text-center border ${C.bg}`}>
+          <p className={`text-[10px] font-bold uppercase tracking-widest mb-1.5 ${C.lbl}`}>{label}</p>
+          <div className="text-lg mb-0.5">{emoji}</div>
+          {children}
+        </div>
+      );
+    }
+
+    // ── EmployeeView ─────────────────────────────────────────────
+
+    function EmployeeView({ employees, loading, error, lastUpdated, onRefresh, dark: d }) {
+      const [query, setQuery]     = useState("");
+      const [results, setResults] = useState(null);
+      const [searched, setSearched] = useState(false);
+
+      const search = () => {
+        const q = query.trim().toLowerCase();
+        if (!q) return;
+        setResults(employees.filter(e => e.nome.toLowerCase().includes(q)));
+        setSearched(true);
+      };
+      const reset = () => { setQuery(""); setResults(null); setSearched(false); };
+
+      const txtMain  = d ? "text-white"      : "text-slate-800";
+      const txtSub   = d ? "text-slate-400"  : "text-slate-400";
+      const cardBase = d ? "bg-slate-800 border-slate-700" : "bg-white border-slate-100";
+
+      return (
+        <div className="space-y-4">
+          {/* Hero */}
+          <div className="relative overflow-hidden bg-gradient-to-br from-indigo-600 to-indigo-500 rounded-3xl p-6 text-center shadow-lg shadow-indigo-200">
+            <div className="absolute -top-6 -right-6 w-28 h-28 rounded-full bg-white/5" />
+            <div className="absolute -bottom-8 -left-8 w-36 h-36 rounded-full bg-white/5" />
+            <div className="relative">
+              <div className="flex justify-center mb-4"><Logo size="lg" /></div>
+              <h2 className="text-2xl font-extrabold text-white tracking-tight mb-1">Oi, Cheguei! 👋</h2>
+              <p className="text-indigo-200 text-sm mb-6">Digite seu nome e veja sua escala na hora</p>
+
+              {loading && (
+                <div className="flex items-center justify-center gap-2 text-sm text-indigo-200 py-2">
+                  <svg className="animate-spin w-4 h-4" viewBox="0 0 24 24" fill="none">
+                    <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"/>
+                    <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"/>
+                  </svg>
+                  Carregando dados...
+                </div>
+              )}
+
+              {error && !loading && (
+                <div className="bg-white/10 border border-white/20 rounded-xl px-4 py-3 text-sm text-white mb-3">
+                  ⚠️ {error}
+                  <button onClick={onRefresh} className="ml-2 underline font-semibold">Tentar novamente</button>
+                </div>
+              )}
+
+              {!loading && !error && (
+                <div className="flex gap-2 max-w-sm mx-auto">
+                  <input
+                    className="flex-1 bg-white/15 border border-white/30 rounded-xl px-4 py-3 text-sm text-white placeholder-indigo-200 focus:outline-none focus:ring-2 focus:ring-white/50 focus:bg-white/20"
+                    placeholder="Seu nome completo..."
+                    value={query}
+                    onChange={e => { setQuery(e.target.value); setResults(null); setSearched(false); }}
+                    onKeyDown={e => e.key === "Enter" && search()}
+                  />
+                  <button onClick={search} disabled={!query.trim()}
+                    className="bg-white text-indigo-600 font-bold rounded-xl px-5 py-3 text-sm hover:bg-indigo-50 disabled:opacity-40 transition-colors shrink-0 shadow-sm">
+                    Buscar
+                  </button>
+                </div>
+              )}
+
+              {lastUpdated && !loading && !error && (
+                <p className="text-indigo-300 text-xs mt-3">
+                  Atualizado às {lastUpdated} · <button onClick={onRefresh} className="underline hover:text-white transition-colors">atualizar</button>
+                </p>
+              )}
+            </div>
+          </div>
+
+          {/* Not found */}
+          {searched && results && results.length === 0 && (
+            <div className={`rounded-2xl border p-6 text-center shadow-sm ${d ? "bg-slate-800 border-red-900" : "bg-white border-red-100"}`}>
+              <p className="text-3xl mb-2">😕</p>
+              <p className={`font-bold mb-1 ${txtMain}`}>Não encontramos ninguém com esse nome</p>
+              <p className={`text-sm mb-4 ${txtSub}`}>Verifique a ortografia ou fale com o administrador.</p>
+              <button onClick={reset} className="text-xs text-indigo-400 hover:text-indigo-300 underline font-semibold">Limpar busca</button>
+            </div>
+          )}
+
+          {/* Results */}
+          {results && results.map(emp => (
+            <div key={emp.id} className={`rounded-2xl shadow-sm overflow-hidden border ${cardBase}`}>
+              <div className="h-1.5 bg-gradient-to-r from-indigo-500 to-cyan-400" />
+              <div className="p-5">
+
+                {/* Name row */}
+                <div className="flex items-center gap-3 mb-5">
+                  <div className="w-12 h-12 rounded-full bg-gradient-to-br from-indigo-500 to-indigo-600 flex items-center justify-center text-xl font-extrabold text-white shadow-md shadow-indigo-200 shrink-0">
+                    {emp.nome.charAt(0).toUpperCase()}
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-[10px] text-indigo-400 font-bold uppercase tracking-widest">Colaborador</p>
+                    <p className={`text-base font-extrabold truncate ${txtMain}`}>{emp.nome}</p>
+                  </div>
+                  <span className={`ml-auto shrink-0 text-xs font-bold px-2.5 py-1 rounded-full border ${d ? "bg-indigo-900 text-indigo-300 border-indigo-700" : "bg-indigo-50 text-indigo-600 border-indigo-100"}`}>
+                    ✓ Encontrado
+                  </span>
+                </div>
+
+                {/* Info rows — horizontal list style */}
+                <div className={`rounded-xl overflow-hidden border divide-y ${d ? "border-slate-700 divide-slate-700" : "border-slate-100 divide-slate-100"}`}>
+
+                  {/* Turno */}
+                  <div className={`flex items-center px-4 py-3 gap-3 ${d ? "bg-slate-900/50" : "bg-slate-50"}`}>
+                    <span className="text-xl w-7 text-center shrink-0">🌤</span>
+                    <div className="flex-1 min-w-0">
+                      <p className={`text-[10px] font-bold uppercase tracking-widest ${d ? "text-slate-500" : "text-slate-400"}`}>Turno</p>
+                      <p className={`text-sm font-bold truncate ${d ? "text-white" : "text-slate-800"}`}>{emp.turno || "—"}</p>
+                    </div>
+                    <span className={`text-xs font-semibold px-2 py-0.5 rounded-full ${d ? "bg-indigo-900 text-indigo-300" : "bg-indigo-100 text-indigo-700"}`}>Turno</span>
+                  </div>
+
+                  {/* Escala */}
+                  <div className={`flex items-center px-4 py-3 gap-3 ${d ? "" : "bg-white"}`}>
+                    <span className="text-xl w-7 text-center shrink-0">📅</span>
+                    <div className="flex-1 min-w-0">
+                      <p className={`text-[10px] font-bold uppercase tracking-widest ${d ? "text-slate-500" : "text-slate-400"}`}>Escala</p>
+                      <p className={`text-sm font-bold truncate ${d ? "text-white" : "text-slate-800"}`}>{emp.escala || "—"}</p>
+                    </div>
+                    <span className={`text-xs font-semibold px-2 py-0.5 rounded-full ${d ? "bg-cyan-900 text-cyan-300" : "bg-cyan-100 text-cyan-700"}`}>Escala</span>
+                  </div>
+
+                  {/* TL */}
+                  <div className={`flex items-center px-4 py-3 gap-3 ${d ? "bg-slate-900/50" : "bg-slate-50"}`}>
+                    <span className="text-xl w-7 text-center shrink-0">👤</span>
+                    <div className="flex-1 min-w-0">
+                      <p className={`text-[10px] font-bold uppercase tracking-widest ${d ? "text-slate-500" : "text-slate-400"}`}>TL</p>
+                      <p className={`text-sm font-bold truncate ${d ? "text-white" : "text-slate-800"}`}>{emp.tl || "—"}</p>
+                    </div>
+                    <span className={`text-xs font-semibold px-2 py-0.5 rounded-full ${d ? "bg-violet-900 text-violet-300" : "bg-violet-100 text-violet-700"}`}>TL</span>
+                  </div>
+
+                  {/* Grupo WhatsApp */}
+                  <div className={`flex items-center px-4 py-3 gap-3 ${d ? "" : "bg-white"}`}>
+                    <span className="text-xl w-7 text-center shrink-0">💬</span>
+                    <div className="flex-1 min-w-0">
+                      <p className={`text-[10px] font-bold uppercase tracking-widest ${d ? "text-slate-500" : "text-slate-400"}`}>Grupo WhatsApp</p>
+                      {emp.grupo
+                        ? <a href={emp.grupo} target="_blank" rel="noopener noreferrer"
+                            className={`text-sm font-bold underline underline-offset-2 ${d ? "text-emerald-400 hover:text-emerald-200" : "text-emerald-600 hover:text-emerald-800"}`}>
+                            Entrar no grupo →
+                          </a>
+                        : <p className={`text-sm font-bold ${d ? "text-slate-500" : "text-slate-400"}`}>—</p>}
+                    </div>
+                    {emp.grupo && <span className={`text-xs font-semibold px-2 py-0.5 rounded-full shrink-0 ${d ? "bg-emerald-900 text-emerald-300" : "bg-emerald-100 text-emerald-700"}`}>Link</span>}
+                  </div>
+
+                  {/* App Minha Escala */}
+                  <div className={`flex items-center px-4 py-3 gap-3 ${d ? "bg-slate-900/50" : "bg-slate-50"}`}>
+                    <span className="text-xl w-7 text-center shrink-0">📱</span>
+                    <div className="flex-1 min-w-0">
+                      <p className={`text-[10px] font-bold uppercase tracking-widest ${d ? "text-slate-500" : "text-slate-400"}`}>App Minha Escala</p>
+                      {emp.appescala
+                        ? <a href={emp.appescala} target="_blank" rel="noopener noreferrer"
+                            className={`text-sm font-bold underline underline-offset-2 ${d ? "text-orange-400 hover:text-orange-200" : "text-orange-600 hover:text-orange-800"}`}>
+                            Abrir Minha Escala →
+                          </a>
+                        : <p className={`text-sm font-bold ${d ? "text-slate-500" : "text-slate-400"}`}>—</p>}
+                    </div>
+                    {emp.appescala && <span className={`text-xs font-semibold px-2 py-0.5 rounded-full shrink-0 ${d ? "bg-orange-900 text-orange-300" : "bg-orange-100 text-orange-700"}`}>App</span>}
+                  </div>
+
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      );
+    }
+
+    // ── DebugPanel ────────────────────────────────────────────────
+
+    function DebugPanel({ employees, loading, error, sheetName, setSheetName, onRefresh, dark: d }) {
+      const [open, setOpen]   = useState(false);
+      const [input, setInput] = useState(sheetName);
+      const cardBase = d ? "bg-slate-800 border-slate-700" : "bg-white border-slate-200";
+
+      return (
+        <div className={`rounded-2xl border shadow-sm p-5 ${cardBase}`}>
+          <button onClick={() => setOpen(o => !o)} className={`flex items-center gap-2 text-xs font-bold uppercase tracking-widest w-full ${d ? "text-slate-400" : "text-slate-400"}`}>
+            🔧 Diagnóstico da planilha <span className="ml-auto">{open ? "▲" : "▼"}</span>
+          </button>
+
+          {open && (
+            <div className="mt-4 space-y-3">
+              <div>
+                <p className={`text-xs font-semibold mb-1 ${d ? "text-slate-400" : "text-slate-500"}`}>ID da planilha</p>
+                <code className={`block rounded-lg px-3 py-2 text-xs break-all border ${d ? "bg-slate-900 border-slate-600 text-slate-300" : "bg-slate-50 border-slate-200 text-slate-700"}`}>{SHEET_ID}</code>
+              </div>
+
+              <div>
+                <p className={`text-xs font-semibold mb-1 ${d ? "text-slate-400" : "text-slate-500"}`}>Nome da aba</p>
+                <div className="flex gap-2">
+                  <input className={`flex-1 border rounded-xl px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-400 ${d ? "bg-slate-900 border-slate-600 text-slate-200" : "bg-slate-50 border-slate-200"}`}
+                    value={input} onChange={e => setInput(e.target.value)} placeholder="Ex: Dados, Plan1, Sheet1" />
+                  <button onClick={() => { setSheetName(input); onRefresh(input); }}
+                    className="px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-semibold transition-colors">
+                    Testar
+                  </button>
+                </div>
+              </div>
+
+              <div className={`rounded-xl px-4 py-3 border ${d ? "bg-slate-900 border-slate-700" : "bg-slate-50 border-slate-100"}`}>
+                <p className={`text-xs font-semibold mb-1 ${d ? "text-slate-300" : "text-slate-600"}`}>Status</p>
+                {loading  && <p className="text-xs text-slate-400">⏳ Carregando...</p>}
+                {error    && <p className="text-xs text-red-400">❌ {error}</p>}
+                {!loading && !error && <p className="text-xs text-emerald-400">✅ {employees.length} colaborador(es) carregado(s)</p>}
+              </div>
+
+              <div className={`rounded-xl px-4 py-3 text-xs border ${d ? "bg-amber-900/30 border-amber-800 text-amber-300" : "bg-amber-50 border-amber-100 text-amber-700"}`}>
+                <p className="font-semibold mb-1">Colunas esperadas na planilha (linha 1):</p>
+                {["nome","turno","escala","tl","grupo","appescala"].map(col => (
+                  <code key={col} className={`inline-block mr-1 mb-1 px-1.5 py-0.5 rounded ${d ? "bg-amber-800" : "bg-amber-100"}`}>{col}</code>
+                ))}
+                <p className="mt-2">Aba atual: <strong>{sheetName}</strong></p>
+              </div>
+
+              <a href={`https://docs.google.com/spreadsheets/d/${SHEET_ID}/edit`} target="_blank" rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-xs text-indigo-400 hover:underline font-semibold">
+                📊 Abrir planilha no Google Sheets ↗
+              </a>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    // ── AdminLogin ────────────────────────────────────────────────
+
+    const ADMIN_PASSWORD = "admin1020";
+
+    function AdminLogin({ dark: d, onLogin }) {
+      const [pw, setPw]       = useState("");
+      const [error, setError] = useState(false);
+      const [shake, setShake] = useState(false);
+
+      const attempt = () => {
+        if (pw === ADMIN_PASSWORD) {
+          try { sessionStorage.setItem("oicheguei_admin", "1"); } catch {}
+          onLogin();
+        } else {
+          setError(true);
+          setShake(true);
+          setTimeout(() => setShake(false), 500);
+          setTimeout(() => setError(false), 2500);
+          setPw("");
+        }
+      };
+
+      return (
+        <div className="min-h-[60vh] flex items-center justify-center px-4">
+          <div className={`w-full max-w-xs rounded-2xl border shadow-sm p-8 text-center ${d ? "bg-slate-800 border-slate-700" : "bg-white border-slate-200"}`}>
+            <div className="text-4xl mb-3">🔒</div>
+            <h2 className={`text-base font-bold mb-1 ${d ? "text-white" : "text-slate-800"}`}>Área Administrativa</h2>
+            <p className={`text-xs mb-5 ${d ? "text-slate-400" : "text-slate-400"}`}>Digite a senha para continuar</p>
+            <input
+              type="password"
+              className={`w-full border rounded-xl px-4 py-2.5 text-sm mb-3 focus:outline-none focus:ring-2 focus:ring-indigo-400 transition-all ${
+                shake ? "border-red-400 ring-2 ring-red-300" : d ? "border-slate-600 bg-slate-900 text-white" : "border-slate-200 bg-slate-50 text-slate-800"
+              }`}
+              placeholder="Senha"
+              value={pw}
+              onChange={e => setPw(e.target.value)}
+              onKeyDown={e => e.key === "Enter" && attempt()}
+              autoFocus
+            />
+            {error && <p className="text-xs text-red-400 mb-2">Senha incorreta. Tente novamente.</p>}
+            <button
+              onClick={attempt}
+              className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl py-2.5 text-sm transition-colors"
+            >
+              Entrar
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+        // ── App ───────────────────────────────────────────────────────
+
+    function App() {
+      const [tab,         setTab]         = useState("employee");
+      const [employees,   setEmployees]   = useState([]);
+      const [loading,     setLoading]     = useState(true);
+      const [error,       setError]       = useState(null);
+      const [lastUpdated, setLastUpdated] = useState(null);
+      const [sheetName,   setSheetName]   = useState(SHEET_NAME);
+      const [adminAuthed, setAdminAuthed] = useState(() => {
+        try { return sessionStorage.getItem("oicheguei_admin") === "1"; } catch { return false; }
+      });
+      const [dark, setDark] = useState(() => {
+        try { return localStorage.getItem(THEME_KEY) === "dark"; } catch { return false; }
+      });
+
+      useEffect(() => {
+        document.documentElement.classList.toggle("dark", dark);
+        try { localStorage.setItem(THEME_KEY, dark ? "dark" : "light"); } catch {}
+      }, [dark]);
+
+      const load = useCallback(async (name = sheetName, bust = false) => {
+        setLoading(true); setError(null);
+        if (bust) { try { localStorage.removeItem(CACHE_KEY); } catch {} }
+        try {
+          const { data, fromCache } = await fetchData(name, bust);
+          setEmployees(data);
+          const now = new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+          setLastUpdated(fromCache ? `${now} (cache)` : now);
+        } catch {
+          setError("Não foi possível carregar a planilha. Verifique se ela está pública e o nome da aba está correto.");
+        } finally { setLoading(false); }
+      }, [sheetName]);
+
+      useEffect(() => { load(); }, []);
+
+      const d = dark;
+      const tabBtn = (t, label) => (
+        <button onClick={() => setTab(t)} className={`text-xs font-semibold px-3 py-1.5 rounded-lg transition-colors ${
+          tab === t
+            ? d ? "bg-slate-900 text-indigo-400 shadow-sm" : "bg-white text-indigo-700 shadow-sm"
+            : d ? "text-slate-400 hover:text-slate-200"    : "text-slate-500 hover:text-slate-700"
+        }`}>{label}</button>
+      );
+
+      const handleAdminLogout = () => {
+        try { sessionStorage.removeItem("oicheguei_admin"); } catch {}
+        setAdminAuthed(false);
+        setTab("employee");
+      };
+
+      return (
+        <div className={`min-h-screen transition-colors duration-200 ${d ? "bg-slate-900" : "bg-slate-100"}`}>
+          {/* Header */}
+          <div className={`border-b shadow-sm sticky top-0 z-10 transition-colors ${d ? "bg-slate-800 border-slate-700" : "bg-white border-slate-100"}`}>
+            <div className="max-w-lg mx-auto px-4 py-3 flex items-center gap-3">
+              <div className="flex items-center gap-2.5 flex-1">
+                <Logo size="sm" />
+                <div>
+                  <p className={`text-sm font-extrabold leading-none ${d ? "text-white" : "text-slate-800"}`}>Oi, Cheguei</p>
+                  <p className={`text-[10px] leading-none mt-0.5 ${d ? "text-slate-400" : "text-slate-400"}`}>Consulta de escala</p>
+                </div>
+              </div>
+              <ThemeToggle dark={dark} onToggle={() => setDark(v => !v)} />
+              <div className={`flex rounded-xl p-1 gap-1 ${d ? "bg-slate-700" : "bg-slate-100"}`}>
+                {tabBtn("employee", "Consultar")}
+                {tabBtn("admin",    "Admin")}
+              </div>
+            </div>
+          </div>
+
+          {/* Content */}
+          <div className="max-w-lg mx-auto px-4 py-5 space-y-4">
+            {tab === "employee"
+              ? <EmployeeView employees={employees} loading={loading} error={error} lastUpdated={lastUpdated} onRefresh={() => load(sheetName, true)} dark={d} />
+              : adminAuthed
+                ? <div className="space-y-4">
+                    <DebugPanel employees={employees} loading={loading} error={error} sheetName={sheetName} setSheetName={setSheetName} onRefresh={n => load(n, true)} dark={d} />
+                    <button onClick={handleAdminLogout} className={`w-full text-xs font-semibold py-2.5 rounded-xl border transition-colors ${d ? "border-slate-600 text-slate-400 hover:bg-slate-800" : "border-slate-200 text-slate-400 hover:bg-slate-50"}`}>
+                      🔓 Sair do Admin
+                    </button>
+                  </div>
+                : <AdminLogin dark={d} onLogin={() => setAdminAuthed(true)} />
+            }
+          </div>
+
+          <footer className={`text-center py-8 text-xs ${d ? "text-slate-600" : "text-slate-400"}`}>
+            Oi, Cheguei © {new Date().getFullYear()} · dados via Google Sheets
+          </footer>
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+  </script>
+</body>
+</html>
